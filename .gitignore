@@ -9,3 +9,4 @@
 *.log
 /.vm-native-cache/
 /scripts/vm/__pycache__/
+/openclaude_prompt.txt
