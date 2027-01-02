@@ -5,11 +5,9 @@ import android.util.Log
 import android.util.AtomicFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.util.UUID
 
 /**
  * Manages persistence of Linex container instances using internal storage JSON.
@@ -32,56 +30,12 @@ class InstanceRepository(private val context: Context) {
     private val file: File
         get() = File(context.filesDir, FILE_NAME)
 
-    fun getDefaultInstances(): List<LinuxInstance> {
-        return listOf(
-            LinuxInstance(
-                id = UUID.randomUUID().toString(),
-                name = "Ubuntu Workstation",
-                distro = DistroType.UBUNTU_JAMMY,
-                desktop = DesktopEnvironment.XFCE4,
-                resolutionMode = DisplayResolutionMode.NATIVE_PHONE,
-                desktopFps = 60,
-                dpiScaling = 120,
-                ramAllocatedMb = 2048,
-                runtime = InstanceRuntime.PROOT,
-                displayBackend = DisplayBackendPreference.WAYLAND,
-                state = ContainerState.STOPPED
-            )
-        )
-    }
-
     fun loadInstancesSync(): List<LinuxInstance> = synchronized(persistenceLock) {
         return try {
-            if (!file.exists()) {
-                val defaults = getDefaultInstances()
-                saveInstancesSync(defaults)
-                defaults
-            } else {
-                val content = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
-                if (content.isBlank()) {
-                    val defaults = getDefaultInstances()
-                    saveInstancesSync(defaults)
-                    defaults
-                } else {
-                    val saved = json.decodeFromString<List<LinuxInstance>>(content)
-                    // Synchronize latest distro URLs and metadata from code into persisted instances
-                    var instances = saved.map { inst ->
-                        // Re-align with current DistroType values in case URLs or specs updated
-                        val currentDistro = try {
-                            DistroType.valueOf(inst.distro.name)
-                        } catch (e: Exception) {
-                            inst.distro
-                        }
-                        val backend = if (inst.runtime == InstanceRuntime.PROOT) DisplayBackendPreference.WAYLAND else inst.displayBackend
-                        inst.copy(distro = currentDistro, displayBackend = backend, state = ContainerState.STOPPED)
-                    }
-                    if (instances.none { it.runtime == InstanceRuntime.PROOT }) {
-                        instances = instances + getDefaultInstances()
-                        saveInstancesSync(instances)
-                    }
-                    instances
-                }
-            }
+            // AtomicFile can recover a backup even if the base file is missing.
+            if (!file.exists() && !File(file.path + ".bak").exists()) return@synchronized restoreLibrary(null)
+            val content = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
+            restoreLibrary(content)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load instances from ${file.absolutePath}; preserving saved data", e)
             throw e
@@ -108,7 +62,7 @@ class InstanceRepository(private val context: Context) {
         synchronized(persistenceLock) {
             val current = loadInstancesSync()
             val updated = if (current.any { it.id == instance.id }) {
-                current.map { if (it.id == instance.id) instance else it }
+                current.map { if (it.id == instance.id) it.applySettings(instance) else it }
             } else current + instance
             saveInstancesSync(updated)
         }

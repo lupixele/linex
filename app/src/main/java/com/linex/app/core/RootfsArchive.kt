@@ -41,12 +41,18 @@ internal object RootfsArchive {
 
     fun extract(archive: File, destination: File, checkCancelled: () -> Unit = {},
                 permissions: (File, Int) -> Unit = { _, _ -> }, progress: (Int) -> Unit = {},
-                onArchiveProgress: (Progress) -> Unit = {}) {
+                onArchiveProgress: (Progress) -> Unit = {}, imported: Boolean = false) {
         destination.mkdirs()
         val root = destination.canonicalFile.toPath()
         val hardLinks = mutableListOf<Pair<Path, Path>>()
         var entries = 0
         var lastParent: Path? = null
+        var expanded = 0L
+        val limit = if (imported) minOf(destination.usableSpace - 256L * 1048576, 16L shl 30) else Long.MAX_VALUE
+        fun account(size: Long) {
+            if (size < 0 || size > limit - expanded) throw IOException("Root filesystem exceeds available space or 16 GiB.")
+            expanded += size
+        }
         var bytesRead = 0L
         var lastReport = 0L
         fun report(phase: String = "Extracting", force: Boolean = false) {
@@ -77,16 +83,30 @@ internal object RootfsArchive {
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
                     checkCancelled()
-                    val entry = tar.nextTarEntry ?: break
+                    val entry = tar.nextEntry ?: break
+                    if (imported) {
+                        if (entries >= 1_000_000 || entry.isSparse || !entry.isCheckSumOK)
+                            throw IOException("Unsupported or damaged tar entry. Choose a standard Linux rootfs tar.")
+                        account(entry.size)
+                    }
                     if (!tar.canReadEntryData(entry)) throw IOException("Unsupported archive entry: ${entry.name}")
                     val path = checked(root, entryPath(root, entry.name))
                     if (path == root) continue
                     if (path.parent != lastParent) {
+                        if (imported) {
+                            // Never place another archive entry through a previously extracted alias.
+                            var parent = path.parent
+                            while (parent != root) {
+                                if (Files.isSymbolicLink(parent)) throw IOException("Archive writes through a link: ${entry.name}")
+                                parent = parent.parent
+                            }
+                        }
                         Files.createDirectories(checked(root, path.parent))
                         lastParent = path.parent
                     }
                     when {
                         entry.isDirectory -> {
+                            if (imported && Files.isSymbolicLink(path)) throw IOException("Directory replaces a link: ${entry.name}")
                             Files.createDirectories(path)
                             permissions(path.toFile(), entry.mode or 0x1c0)
                         }
@@ -109,7 +129,10 @@ internal object RootfsArchive {
                                     "(resolved target '$linkTarget'): ${e.javaClass.simpleName}: ${e.message}", e)
                             }
                         }
-                        entry.isLink -> hardLinks.add(path to entryPath(root, entry.linkName))
+                        entry.isLink -> {
+                            if (imported && hardLinks.size >= 65536) throw IOException("Too many hard links")
+                            hardLinks.add(path to entryPath(root, entry.linkName))
+                        }
                         entry.isFile -> {
                             if (Files.isSymbolicLink(path)) Files.delete(path)
                             // Already checked above; parent creation cannot introduce a symlink.
@@ -136,7 +159,9 @@ internal object RootfsArchive {
                 while (stream.read(buffer) != -1) { checkCancelled(); report("Verifying archive") }
             }
         }
+        var passes = 0
         while (hardLinks.isNotEmpty()) {
+            if (imported && ++passes > 32) throw IOException("Excessive hard link nesting")
             report("Resolving hard links", true)
             checkCancelled()
             val before = hardLinks.size
@@ -152,6 +177,7 @@ internal object RootfsArchive {
                         Files.createLink(path, target)
                     } catch (_: java.nio.file.FileSystemException) {
                         // Some Android kernels/SELinux policies disallow hard links in app data.
+                        if (imported) account(Files.size(target))
                         Files.copy(target, path, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES)
                     }
                     iterator.remove()
@@ -171,7 +197,8 @@ internal object RootfsArchive {
 
     fun isReady(root: File): Boolean = try {
         val marker = File(root, ".linex_initialized")
-        val lines = if (marker.isFile) marker.readLines() else emptyList()
+        val lines = if (marker.isFile && marker.length() <= 4096 && !Files.isSymbolicLink(marker.toPath()))
+            marker.readLines() else emptyList()
         // Preserve existing installed systems; old versions used VERSION=1.0.0.
         "STATUS=READY" in lines && hasShell(root)
     } catch (_: IOException) { false }

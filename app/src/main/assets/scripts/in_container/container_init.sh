@@ -129,16 +129,17 @@ EOF
 
 # 7. Start the app's local display, or wait for an externally managed server.
 if [ "${LINEX_DISPLAY_BACKEND:-rfb}" = "wayland" ]; then
-    echo "[Linex:ContainerInit] Verifying Wayland compositor socket at $XDG_RUNTIME_DIR/wayland-0..."
+    echo "[Linex:ContainerInit] Verifying Wayland compositor socket at $WAYLAND_DISPLAY..."
     WAIT_COUNT=0
-    while [ ! -S "$XDG_RUNTIME_DIR/wayland-0" ] && [ $WAIT_COUNT -lt 60 ]; do
+    while [ ! -S "$WAYLAND_DISPLAY" ] && [ $WAIT_COUNT -lt 200 ]; do
         sleep 0.1
         WAIT_COUNT=$((WAIT_COUNT + 1))
     done
-    if [ -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
-        echo "[Linex:ContainerInit] Connected to Wayland socket $XDG_RUNTIME_DIR/wayland-0 successfully."
+    if [ -S "$WAYLAND_DISPLAY" ]; then
+        echo "[Linex:ContainerInit] Connected to Wayland socket $WAYLAND_DISPLAY successfully."
     else
-        echo "[Linex:ContainerInit] WARNING: Wayland socket not detected after 6s. Proceeding anyway..."
+        echo "[Linex:ContainerInit] ERROR: Wayland socket unavailable. Open the session or switch to Shell in settings."
+        exit 1
     fi
 
     # Start Xwayland to bridge X11 desktop environments (XFCE, Openbox, etc.) to Wayland
@@ -147,22 +148,27 @@ if [ "${LINEX_DISPLAY_BACKEND:-rfb}" = "wayland" ]; then
             echo "[Linex:ContainerInit] Installing xwayland for hardware GPU desktop bridge..."
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -y 2>/dev/null || true
-            apt-get install -y --no-install-recommends xwayland 2>/dev/null || true
+            apt-get install -y --no-install-recommends xwayland || true
         fi
     fi
 
     if command -v Xwayland >/dev/null 2>&1; then
         echo "[Linex:ContainerInit] Starting Xwayland on :0..."
-        Xwayland :0 -ac -geometry "${LINUXDROID_WIDTH:-1920}x${LINUXDROID_HEIGHT:-1080}" &
+        Xwayland :0 -nolisten tcp -ac -geometry "${LINUXDROID_WIDTH:-1920}x${LINUXDROID_HEIGHT:-1080}" &
         XWAYLAND_PID=$!
         WAIT_X=0
         while [ ! -e "/tmp/.X11-unix/X0" ] && [ $WAIT_X -lt 30 ]; do
             sleep 0.1
             WAIT_X=$((WAIT_X + 1))
         done
-        if [ -S "/tmp/.X11-unix/X0" ]; then
-            echo "[Linex:ContainerInit] Xwayland active on :0"
+        if ! kill -0 "$XWAYLAND_PID" 2>/dev/null || [ ! -S "/tmp/.X11-unix/X0" ]; then
+            echo "[Linex:ContainerInit] ERROR: Xwayland failed to start. Check the preceding error or switch to Shell."
+            exit 1
         fi
+        echo "[Linex:ContainerInit] Xwayland active on :0"
+    else
+        echo "[Linex:ContainerInit] ERROR: Install Xwayland and XFCE from Shell before starting a desktop."
+        exit 127
     fi
 elif [ "${LINEX_EMBEDDED_DISPLAY:-0}" = "1" ]; then
     . /linex/start_embedded_display.sh

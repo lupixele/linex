@@ -123,9 +123,11 @@ class StorageEngine(
     suspend fun extractRootfs(
         archiveFile: File,
         targetRootfs: File,
+        imported: Boolean = false,
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): Boolean = withContext(Dispatchers.IO) {
         val instanceId = targetRootfs.parentFile?.name
+        val retry = if (imported) "Select the archive again to retry." else "Download retained for retry."
         val stage = File(targetRootfs.parentFile, "rootfs.installing")
         val previous = File(targetRootfs.parentFile, "rootfs.previous")
         fun report(progress: Float, message: String) {
@@ -139,18 +141,22 @@ class StorageEngine(
             }
             report(-1f, "Removing incomplete extraction from the previous attempt")
             removeTree(stage)
-            report(0f, "Unpacking archive; completed download is kept for retry")
+            report(0f, "Unpacking Linux root filesystem")
             val coroutineContext = kotlinx.coroutines.currentCoroutineContext()
-            RootfsArchive.extract(archiveFile, stage,
+            RootfsArchive.extract(archiveFile, stage, imported = imported,
                 checkCancelled = { coroutineContext.ensureActive() },
                 permissions = { file, mode -> android.system.Os.chmod(file.absolutePath, mode and 0x1ff) },
                 onArchiveProgress = { state ->
                     val fraction = if (state.totalBytes > 0) (state.bytesRead.toFloat() / state.totalBytes).coerceIn(0f, 0.99f) else -1f
                     report(fraction, "${state.phase}: ${state.entries} entries; ${state.bytesRead / 1048576} / ${state.totalBytes / 1048576} MiB archive read")
                 })
+            if (imported) LocalArchive.validateShell(stage) {
+                // Android may deny host execve in writable app data. Check guest mode bits instead.
+                android.system.Os.stat(it.path).st_mode and 0x49 != 0
+            }
             if (!RootfsArchive.hasShell(stage)) throw IOException("Archive has no usable Linux shell")
             report(-1f, "Configuring network and shell")
-            if (!runFirstBootSetup(stage)) throw IOException("First-boot configuration failed")
+            if (!runFirstBootSetup(stage, imported)) throw IOException("First-boot configuration failed")
             coroutineContext.ensureActive()
             val marker = File(stage, ".linex_initialized")
             java.nio.file.Files.deleteIfExists(marker.toPath())
@@ -170,16 +176,18 @@ class StorageEngine(
             report(1f, "Root filesystem ready")
             true
         } catch (e: kotlinx.coroutines.CancellationException) {
-            report(0f, "Setup cancelled; downloaded archive retained")
+            report(0f, "Setup cancelled. $retry")
             throw e
         } catch (e: Exception) {
-            report(0f, "Extraction failed: ${e.message}. Download retained for retry.")
+            report(0f, "Extraction failed: ${e.message}. $retry")
             throw IOException("Root filesystem setup failed: ${e.message}", e)
+        } finally {
+            if (imported) runCatching { removeTree(stage) }
         }
     }
 
     /** Apply bootstrap files without depending on Android shell tools or following host symlinks. */
-    suspend fun runFirstBootSetup(rootfsDir: File): Boolean = withContext(Dispatchers.IO) {
+    suspend fun runFirstBootSetup(rootfsDir: File, imported: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         val root = rootfsDir.canonicalFile.toPath()
         fun directory(name: String): File {
             val file = File(rootfsDir, name)
@@ -198,10 +206,12 @@ class StorageEngine(
         android.system.Os.chmod(File(rootfsDir, "tmp").absolutePath, 0x3ff)
         write("etc/resolv.conf", "nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions timeout:2 attempts:3\n")
         write("etc/hosts", "127.0.0.1 localhost linex\n::1 localhost ip6-localhost\n")
-        write("etc/apt/apt.conf.d/99linex", "APT::Sandbox::User \"root\";\nAcquire::Languages \"none\";\n")
-        write("etc/dpkg/dpkg.cfg.d/01_linex_nodoc", "path-exclude /usr/share/doc/*\npath-include /usr/share/doc/*/copyright\npath-exclude /usr/share/man/*\n")
+        // Imported systems own their package manager, sound and login configuration.
+        if (imported) return@withContext true
+        if (File(rootfsDir, "etc/apt").isDirectory) write("etc/apt/apt.conf.d/99linex", "APT::Sandbox::User \"root\";\nAcquire::Languages \"none\";\n")
+        if (File(rootfsDir, "etc/dpkg").isDirectory) write("etc/dpkg/dpkg.cfg.d/01_linex_nodoc", "path-exclude /usr/share/doc/*\npath-include /usr/share/doc/*/copyright\npath-exclude /usr/share/man/*\n")
         write("etc/profile.d/linex.sh", "export TERM=xterm-256color\nexport PULSE_SERVER=tcp:127.0.0.1:4713\n")
-        write("etc/asound.conf", "pcm.!default { type pulse fallback \"sysdefault\" }\nctl.!default { type pulse }\n")
+        if (!File(rootfsDir, "etc/asound.conf").exists()) write("etc/asound.conf", "pcm.!default { type pulse fallback \"sysdefault\" }\nctl.!default { type pulse }\n")
         true
     }
 
@@ -244,6 +254,9 @@ class StorageEngine(
             java.nio.file.Files.walkFileTree(source, object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
                 override fun preVisitDirectory(dir: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
                     coroutineContext.ensureActive()
+                    // Live sockets and credentials belong to a launch, never to a clone.
+                    if (dir == source.resolve("tmp") || dir == source.resolve("rootfs.installing"))
+                        return java.nio.file.FileVisitResult.SKIP_SUBTREE
                     java.nio.file.Files.createDirectories(destination.resolve(source.relativize(dir)))
                     return java.nio.file.FileVisitResult.CONTINUE
                 }

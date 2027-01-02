@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.linex.app.data.ContainerState
 import com.linex.app.data.LinuxInstance
+import com.linex.app.data.SessionMode
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +37,8 @@ class ContainerManager(
         if (activeInstance?.id == instanceId) displayEndpoint else null
     fun getProcessGroup(instanceId: String): Int? =
         if (activeInstance?.id == instanceId && containerProcess?.isAlive == true) processController.getActiveProcessGroup() else null
+    @Volatile private var shell: ShellSession? = null
+    fun getShell(id: String): ShellSession? = shell?.takeIf { activeInstance?.id == id }
     private var logReadingJob: Job? = null
     private val launchMutex = Mutex()
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -69,11 +72,16 @@ class ContainerManager(
             onLog(msg)
         }
         try {
-            if (containerProcess?.isAlive == true) {
+            if (containerProcess != null || stopping) {
                 logWrapper("Another session is active. Stop it before starting this instance.")
                 return@withContext false
             }
-            if (instance.desktop == com.linex.app.data.DesktopEnvironment.UBUNTU_TOUCH_PHOSH) {
+            val shellMode = instance.sessionMode == SessionMode.SHELL
+            if (!android.os.Build.SUPPORTED_ABIS.contains("arm64-v8a")) {
+                logWrapper("PRoot requires an ARM64 Android device.")
+                return@withContext false
+            }
+            if (!shellMode && instance.desktop == com.linex.app.data.DesktopEnvironment.UBUNTU_TOUCH_PHOSH) {
                 logWrapper("Phosh requires a Wayland compositor. Choose XFCE for the embedded X11 desktop.")
                 return@withContext false
             }
@@ -83,6 +91,7 @@ class ContainerManager(
             // 1. Ensure runtime assets (scripts and configs) are deployed
             logWrapper("Validating runtime bootstrap scripts...")
             if (!storageEngine.deployAssets(overwrite = true)) {
+                activeInstance = null
                 logWrapper("Unable to prepare runtime scripts. Open instance logs for details.")
                 updateState(instance.id, ContainerState.STOPPED)
                 return@withContext false
@@ -91,22 +100,12 @@ class ContainerManager(
             val rootfsDir = storageEngine.getRootfsDirectory(instance.id)
             val tmpDir = storageEngine.getTmpDirectory(instance.id)
             refreshGuestDns(tmpDir, logWrapper)
-            // Use new credentials and a loopback port for each launch. The guest
-            // converts the private secret to TigerVNC's password file format.
-            val random = java.security.SecureRandom()
-            val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-            val password = CharArray(8) { alphabet[random.nextInt(alphabet.length)] }.concatToString()
-            val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
-            val secret = File(tmpDir, "linex-vnc.secret")
-            java.nio.file.Files.deleteIfExists(secret.toPath())
-            java.nio.file.Files.deleteIfExists(File(tmpDir, "linex-vnc.passwd").toPath())
-            secret.writeText(password + "\n")
-            android.system.Os.chmod(secret.absolutePath, 0x180)
             val scriptsDir = storageEngine.scriptsDir
 
             // Validate rootfs initialization before launching container
             val isInitialized = storageEngine.isInstanceInitialized(instance.id)
             if (!isInitialized) {
+                activeInstance = null
                 val errMsg = "Cannot launch container: instance ${instance.name} is not initialized. Please download rootfs first."
                 logWrapper("ERROR: $errMsg")
                 updateState(instance.id, ContainerState.STOPPED)
@@ -114,16 +113,17 @@ class ContainerManager(
             }
 
             // 2. Generate display geometry
-            val (width, height) = calculateDisplayGeometry(instance)
+            val (width, height) = if (shellMode) 1 to 1 else calculateDisplayGeometry(instance)
             require(width in 1..4096 && height in 1..4096 && width.toLong() * height <= 8_000_000) {
                 "Choose a display size up to 4096 pixels per side and 8 megapixels total"
             }
             val dpi = instance.dpiScaling.toInt()
-            logWrapper("Geometry configured: ${width}x${height} @ ${dpi} DPI")
+            if (!shellMode) logWrapper("Geometry configured: ${width}x${height} @ ${dpi} DPI")
 
             // 3. Locate Entrypoint Script & PRoot Binary
             val entrypointScript = File(scriptsDir, "entrypoint.sh")
             if (!entrypointScript.exists()) {
+                activeInstance = null
                 val err = "Missing entrypoint script at: ${entrypointScript.absolutePath}"
                 Log.e(TAG, err)
                 logWrapper("ERROR: $err")
@@ -133,67 +133,85 @@ class ContainerManager(
             entrypointScript.setExecutable(true, false)
 
             val prootBin = File(context.applicationInfo.nativeLibraryDir, "libproot.so").absolutePath
-            val startCommand = instance.desktop.startCommand
+            val startCommand = if (shellMode) "/bin/sh" else instance.desktop.startCommand
 
             val shBinary = if (File("/system/bin/sh").exists()) "/system/bin/sh" else "sh"
 
-            // 3.5. Execute X11 Socket Setup before starting PRoot
-            val instanceDir = storageEngine.getInstanceDirectory(instance.id)
-            val x11SetupScript = File(scriptsDir, "x11_socket_setup.sh").let {
-                if (it.exists()) it else File(instanceDir.parentFile, "runtime/scripts/x11_socket_setup.sh")
-            }
-            if (x11SetupScript.exists()) {
-                logWrapper("Initializing X11 socket environment...")
-                x11SetupScript.setExecutable(true, false)
-                try {
-                    val setupPb = ProcessBuilder(shBinary, x11SetupScript.absolutePath, tmpDir.absolutePath, "0")
-                    setupPb.redirectErrorStream(true)
-                    val setupProcess = setupPb.start()
-                    BufferedReader(InputStreamReader(setupProcess.inputStream)).use { reader ->
-                        var line: String?
-                        while (reader.readLine().also { line = it } != null) {
-                            line?.let {
-                                Log.d(TAG, "[X11Setup] $it")
-                                logWrapper(it)
+            displayEndpoint = null
+            if (!shellMode) {
+                // 3.5. Execute X11 Socket Setup before starting PRoot
+                val instanceDir = storageEngine.getInstanceDirectory(instance.id)
+                val x11SetupScript = File(scriptsDir, "x11_socket_setup.sh").let {
+                    if (it.exists()) it else File(instanceDir.parentFile, "runtime/scripts/x11_socket_setup.sh")
+                }
+                if (x11SetupScript.exists()) {
+                    logWrapper("Initializing X11 socket environment...")
+                    x11SetupScript.setExecutable(true, false)
+                    try {
+                        val setupPb = ProcessBuilder(shBinary, x11SetupScript.absolutePath, tmpDir.absolutePath, "0")
+                        setupPb.redirectErrorStream(true)
+                        val setupProcess = setupPb.start()
+                        BufferedReader(InputStreamReader(setupProcess.inputStream)).use { reader ->
+                            var line: String?
+                            while (reader.readLine().also { line = it } != null) {
+                                line?.let {
+                                    Log.d(TAG, "[X11Setup] $it")
+                                    logWrapper(it)
+                                }
                             }
                         }
+                        val setupExit = setupProcess.waitFor()
+                        Log.i(TAG, "x11_socket_setup.sh completed with exit code: $setupExit")
+                    } catch (e: Exception) {
+                        Log.w(TAG, "x11_socket_setup.sh execution error", e)
+                        logWrapper("Warning: X11 socket setup error: ${e.message}")
                     }
-                    val setupExit = setupProcess.waitFor()
-                    Log.i(TAG, "x11_socket_setup.sh completed with exit code: $setupExit")
-                } catch (e: Exception) {
-                    Log.w(TAG, "x11_socket_setup.sh execution error", e)
-                    logWrapper("Warning: X11 socket setup error: ${e.message}")
+                }
+
+                val backendPreference = instance.displayBackend
+                val isArm64 = android.os.Build.SUPPORTED_ABIS.any { it.startsWith("arm64") }
+                val useWayland = isArm64 && (backendPreference == com.linex.app.data.DisplayBackendPreference.WAYLAND ||
+                    backendPreference == com.linex.app.data.DisplayBackendPreference.AUTO)
+
+                if (useWayland) {
+                    // The native compositor lives for the app process. Use a stable, short socket
+                    // path across launches, leaving all other temporary files per instance.
+                    val runtimeRoot = File(storageEngine.runtimeDir, "wl")
+                    check(runtimeRoot.isDirectory || runtimeRoot.mkdir()) { "Cannot create Wayland socket directory" }
+                    android.system.Os.chmod(runtimeRoot.absolutePath, 0x1c0)
+                    logWrapper("Using Wayland presentation. Guest GPU support depends on its drivers.")
+                    displayEndpoint = DisplayEndpoint(0, "", DisplayBackend.WAYLAND, instance.id, width, height, runtimeRoot.absolutePath)
+                } else if (backendPreference != com.linex.app.data.DisplayBackendPreference.RFB) {
+                    val capability = GpuCapabilityProbe.probe()
+                    val selection = GpuPresentationPolicy.select(capability, width, height)
+                    logWrapper("Host GPU: ${capability.vendor} ${capability.renderer}; ${selection.reason}")
+                    if (selection.backend == GpuPresentationBackend.HOST_GLES) {
+                        try {
+                            val sessionId = EmbeddedX11Server.start(context, tmpDir, width, height, dpi, DesktopFrameRate.normalized(instance.desktopFps), logWrapper)
+                            displayEndpoint = DisplayEndpoint(0, "", DisplayBackend.NATIVE_X11, sessionId, width, height)
+                        } catch (error: CancellationException) { throw error }
+                        catch (error: Exception) {
+                            if (backendPreference == com.linex.app.data.DisplayBackendPreference.NATIVE_X11) throw error
+                            logWrapper("Native X11 unavailable: ${error.message}. Using compatible embedded VNC display.")
+                        }
+                    } else {
+                        check(backendPreference != com.linex.app.data.DisplayBackendPreference.NATIVE_X11) { selection.reason }
+                        logWrapper("Using compatible embedded VNC display: ${selection.reason}")
+                    }
+                }
+                if (displayEndpoint == null) {
+                    val random = java.security.SecureRandom()
+                    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+                    val password = CharArray(8) { alphabet[random.nextInt(alphabet.length)] }.concatToString()
+                    val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+                    val secret = File(tmpDir, "linex-vnc.secret")
+                    java.nio.file.Files.deleteIfExists(secret.toPath())
+                    java.nio.file.Files.deleteIfExists(File(tmpDir, "linex-vnc.passwd").toPath())
+                    secret.writeText(password + "\n")
+                    android.system.Os.chmod(secret.absolutePath, 0x180)
+                    displayEndpoint = DisplayEndpoint(port, password)
                 }
             }
-
-            val backendPreference = instance.displayBackend
-            val isArm64 = android.os.Build.SUPPORTED_ABIS.any { it.startsWith("arm64") }
-            val useWayland = isArm64 || backendPreference == com.linex.app.data.DisplayBackendPreference.WAYLAND
-
-            val runtimeRoot = File(tmpDir, "runtime-root").apply { mkdirs() }
-
-            if (useWayland) {
-                logWrapper("Wayland hardware GPU presentation active")
-                displayEndpoint = DisplayEndpoint(0, "", DisplayBackend.WAYLAND, instance.id, width, height, runtimeRoot.absolutePath)
-            } else if (backendPreference != com.linex.app.data.DisplayBackendPreference.RFB) {
-                val capability = GpuCapabilityProbe.probe()
-                val selection = GpuPresentationPolicy.select(capability, width, height)
-                logWrapper("Host GPU: ${capability.vendor} ${capability.renderer}; ${selection.reason}")
-                if (selection.backend == GpuPresentationBackend.HOST_GLES) {
-                    try {
-                        val sessionId = EmbeddedX11Server.start(context, tmpDir, width, height, dpi, DesktopFrameRate.normalized(instance.desktopFps), logWrapper)
-                        displayEndpoint = DisplayEndpoint(0, "", DisplayBackend.NATIVE_X11, sessionId, width, height)
-                    } catch (error: CancellationException) { throw error }
-                    catch (error: Exception) {
-                        if (backendPreference == com.linex.app.data.DisplayBackendPreference.NATIVE_X11) throw error
-                        logWrapper("Native X11 unavailable: ${error.message}. Using compatible embedded VNC display.")
-                    }
-                } else {
-                    check(backendPreference != com.linex.app.data.DisplayBackendPreference.NATIVE_X11) { selection.reason }
-                    logWrapper("Using compatible embedded VNC display: ${selection.reason}")
-                }
-            }
-            if (displayEndpoint == null) displayEndpoint = DisplayEndpoint(port, password)
 
             // 4. Construct entrypoint command
             // entrypoint.sh <rootfs_path> <tmp_path> <start_command> <display_width> <display_height> <display_dpi> <extra_binds> <bootstrap_dir>
@@ -222,12 +240,15 @@ class ContainerManager(
             env["BOOTSTRAP_DIR"] = scriptsDir.absolutePath
             env["TERM"] = "xterm-256color"
             env["HOME"] = "/root"
-            env["SHELL"] = "/bin/bash"
+            env["SHELL"] = if (shellMode) "/bin/sh" else "/bin/bash"
             val waylandDisplay = displayEndpoint?.backend == DisplayBackend.WAYLAND
             val nativeDisplay = displayEndpoint?.backend == DisplayBackend.NATIVE_X11
-            env["LINEX_DISPLAY_BACKEND"] = if (waylandDisplay) "wayland" else if (nativeDisplay) "native_x11" else "rfb"
-            env["LINEX_EMBEDDED_DISPLAY"] = if (waylandDisplay || nativeDisplay) "0" else "1"
-            env["LINEX_VNC_PORT"] = port.toString()
+            if (waylandDisplay) env["LINEX_WAYLAND_DIR"] = requireNotNull(displayEndpoint?.xdgRuntimeDir)
+            env["LINEX_SHARED_STORAGE"] = if (instance.distro == com.linex.app.data.DistroType.LOCAL_ROOTFS) "0" else "1"
+            env["LINEX_SESSION"] = if (shellMode) "shell" else "desktop"
+            env["LINEX_DISPLAY_BACKEND"] = if (shellMode) "none" else if (waylandDisplay) "wayland" else if (nativeDisplay) "native_x11" else "rfb"
+            env["LINEX_EMBEDDED_DISPLAY"] = if (shellMode || waylandDisplay || nativeDisplay) "0" else "1"
+            env["LINEX_VNC_PORT"] = (displayEndpoint?.port ?: 0).toString()
             env["LINEX_DESKTOP_FPS"] = DesktopFrameRate.normalized(instance.desktopFps).toString()
             pb.redirectErrorStream(true)
 
@@ -277,8 +298,9 @@ class ContainerManager(
 
             // Stream logs asynchronously and monitor if process exits prematurely
             logReadingJob?.cancel()
+            shell = if (shellMode) ShellSession().apply { attach(managerScope, process.outputStream, reader) } else null
             updateState(instance.id, ContainerState.RUNNING)
-            logReadingJob = managerScope.launch {
+            if (!shellMode) logReadingJob = managerScope.launch {
                 try {
                     reader.use { reader ->
                         var line: String?
@@ -311,6 +333,8 @@ class ContainerManager(
                     launchMutex.withLock {
                         if (containerProcess === process && !stopping) {
                             processController.killForce()
+                            shell?.close()
+                            shell = null
                             containerProcess = null
                             activeInstance = null
                             displayEndpoint = null
@@ -448,6 +472,8 @@ class ContainerManager(
                         stoppedProcess?.waitFor()
                     } finally {
                         EmbeddedX11Server.stop()
+                        shell?.close()
+                        shell = null
                         containerProcess = null
                         processController.clearActiveProcess()
                         activeInstance = null

@@ -1,7 +1,8 @@
 <resources>
-    <style name="Theme.Linex" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#101012</item>
-        <item name="android:statusBarColor">#101012</item>
-        <item name="android:navigationBarColor">#101012</item>
+    <style name="Theme.Linex" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F7F7F7</item>
+        <item name="android:statusBarColor">#F7F7F7</item>
+        <item name="android:navigationBarColor">#F7F7F7</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

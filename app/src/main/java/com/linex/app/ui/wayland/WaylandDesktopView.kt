@@ -44,6 +44,15 @@ class WaylandDesktopView(
         keepScreenOn = true
     }
 
+    private val firstFrame = Runnable {
+        post {
+            if (surfaceReady) {
+                Log.i(TAG, "Wayland first frame presented")
+                onFirstFrame()
+            }
+        }
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) {
         Log.i(TAG, "surfaceCreated: ${holder.surface}")
         val refreshHz = try {
@@ -52,12 +61,8 @@ class WaylandDesktopView(
             60f
         }
 
-        WaylandCompositor.setFirstFrameListener {
-            post {
-                Log.i(TAG, "Wayland first frame presented")
-                onFirstFrame()
-            }
-        }
+        WaylandCompositor.setFirstFrameListener(firstFrame)
+        WaylandCompositor.nativeResetFirstFrame()
 
         CompositorHost.startOrAttach(
             context = context,
@@ -85,13 +90,13 @@ class WaylandDesktopView(
         Log.i(TAG, "surfaceDestroyed")
         surfaceReady = false
         clipboardSync.stop()
-        WaylandCompositor.clearFirstFrameListener(null)
+        WaylandCompositor.clearFirstFrameListener(firstFrame)
         CompositorHost.detach(holder.surface)
     }
 
     fun release() {
         clipboardSync.stop()
-        WaylandCompositor.clearFirstFrameListener(null)
+        WaylandCompositor.clearFirstFrameListener(firstFrame)
         if (surfaceReady) {
             CompositorHost.detach(holder.surface)
             surfaceReady = false

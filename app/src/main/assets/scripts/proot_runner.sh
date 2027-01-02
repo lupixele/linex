@@ -98,18 +98,25 @@ SHM_DIR="$TMP_PATH/shm"
 mkdir -p "$SHM_DIR"
 chmod 1777 "$SHM_DIR"
 PROOT_ARGS="$PROOT_ARGS -b $TMP_PATH:/tmp"
+if [ "${LINEX_DISPLAY_BACKEND:-rfb}" = "wayland" ]; then
+    : "${LINEX_WAYLAND_DIR:?Missing Wayland socket directory}"
+    mkdir -p "$TMP_PATH/linex-display"
+    PROOT_ARGS="$PROOT_ARGS -b $LINEX_WAYLAND_DIR:/tmp/linex-display"
+fi
 PROOT_ARGS="$PROOT_ARGS -b $SHM_DIR:/dev/shm"
 PROOT_ARGS="$PROOT_ARGS -b $RESOLV_CONF:/etc/resolv.conf"
 PROOT_ARGS="$PROOT_ARGS -b $HOSTS_FILE:/etc/hosts"
 
 # 5. Linex Runtime In-Container Tools
-PROOT_ARGS="$PROOT_ARGS -b $IN_CONTAINER_DIR:/linex"
-
-# 6. Android Shared Storage Mounts (if accessible)
-if [ -d "/sdcard" ] && [ -r "/sdcard" ]; then
-    PROOT_ARGS="$PROOT_ARGS -b /sdcard:/sdcard"
-elif [ -d "/storage/emulated/0" ] && [ -r "/storage/emulated/0" ]; then
-    PROOT_ARGS="$PROOT_ARGS -b /storage/emulated/0:/sdcard"
+if [ "${LINEX_SESSION:-desktop}" != "shell" ]; then
+    PROOT_ARGS="$PROOT_ARGS -b $IN_CONTAINER_DIR:/linex"
+    if [ "${LINEX_SHARED_STORAGE:-0}" = "1" ]; then
+        if [ -d "/sdcard" ] && [ -r "/sdcard" ]; then
+            PROOT_ARGS="$PROOT_ARGS -b /sdcard:/sdcard"
+        elif [ -d "/storage/emulated/0" ] && [ -r "/storage/emulated/0" ]; then
+            PROOT_ARGS="$PROOT_ARGS -b /storage/emulated/0:/sdcard"
+        fi
+    fi
 fi
 
 # 7. Dynamic Extra Binds (passed from ContainerManager, e.g. custom mounts)
@@ -140,7 +147,7 @@ export CHROME_DEVEL_SANDBOX=""
 export QT_X11_NO_MITSHM="1"
 
 if [ "${LINEX_DISPLAY_BACKEND:-rfb}" = "wayland" ]; then
-    export WAYLAND_DISPLAY="wayland-0"
+    export WAYLAND_DISPLAY="/tmp/linex-display/wayland-0"
     export XDG_SESSION_TYPE="wayland"
     export MESA_LOADER_DRIVER_OVERRIDE="zink"
     export GALLIUM_DRIVER="zink"
@@ -174,9 +181,11 @@ export LD_LIBRARY_PATH="$HOST_LIB_DIR:$APP_LIB_DIR"
 export PROOT_LOADER="$APP_LIB_DIR/libloader.so"
 export PROOT_LOADER_32="$APP_LIB_DIR/libloader32.so"
 
-DDEXEC_BIN="$APP_LIB_DIR/libddexec.so"
-if [ -f "$DDEXEC_BIN" ] && [ -x "$DDEXEC_BIN" ]; then
-    exec "$DDEXEC_BIN" "$PROOT_BIN" $PROOT_ARGS /linex/container_init.sh
-else
-    exec "$PROOT_BIN" $PROOT_ARGS /linex/container_init.sh
+# The bundled PRoot binary is executable in nativeLibraryDir. Invoke it directly
+# so argv[0] is PRoot itself and the first option (-0) is preserved.
+if [ "${LINEX_SESSION:-desktop}" = "shell" ]; then
+    unset DISPLAY WAYLAND_DISPLAY PULSE_SERVER LIBGL_ALWAYS_SOFTWARE
+    export TERM=dumb
+    exec "$PROOT_BIN" $PROOT_ARGS /bin/sh -c 'unset LD_LIBRARY_PATH LD_PRELOAD; exec /bin/sh -s'
 fi
+exec "$PROOT_BIN" $PROOT_ARGS /linex/container_init.sh

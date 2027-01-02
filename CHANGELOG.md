@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.8.1-dev — 2027-01-02
+
+### Added
+
+- Integrated `top.yukonga.miuix.kmp:miuix:0.2.9` with system-aware light and dark HyperOS palettes and synchronized Material 3 color tokens (`Theme.kt`, `values/themes.xml`, `values-night/themes.xml`).
+- Added shared Miuix-styled UI components (`LinexComponents.kt`): `LinexSheetDialog`, `LinexDropdownRow`, `LinexActionButton`, `LinexStatusBadge`, `DistroAvatar`, `LinexChip`, and `LinexProgressBar`.
+
+### Changed
+
+- Migrated `MainActivity`, `HubScreen`, `InstanceCard`, `CreateInstanceDialog`, `DownloadProgressDialog`, `LogViewerDialog`, `ShellScreen`, `BackGestureSidebar`, and surrounding chrome of `SessionScreen` and `SessionResourceOverlay` to Miuix.
+- Backed dialogs and dropdowns inside sheets/drawers with window-local Compose overlays to avoid singleton popup state conflicts in Miuix `0.2.9`.
+- Kept all `0.8.0-dev` runtimes, archive import, shell, VM safeguards, and native display surfaces/input handling untouched.
+
+### Verification
+
+- Isolated build passed (`testDebugUnitTest`, `assembleDebug`, `assembleDebugAndroidTest`, `lintDebug`); `226/226` JVM tests passed (`app` 135, `vm-console` 10, `vm-engine` 77, `vm-images` 4); lint `0` errors / `48` warnings (none in edited UI/theme/res files).
+- APK signature (`3e4f665b952b...`), `zipalign -c 4`, ZIP CRC, `aapt` badging (`versionCode 27`), Miuix dex presence, and both pinned `liblinex_qemu_aarch64.so` SHA-256 digests verified. Physical Android device QA remains pending.
+
+## 0.8.0-dev — 2027-01-02 (local build, rolled into 0.8.1-dev release)
+
+### Added
+
+- Empty library on fresh installations instead of auto-provisioning a default Ubuntu instance.
+- Built-in **Alpine Linux 3.25.1** (4 MB) option alongside Ubuntu 22.04 Jammy Minimal and XFCE4.
+- Custom trusted ARM64 root filesystem import (`.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`) via Android's document picker with private staging, 8 GiB / 16 GiB / 1M-entry limits, and ARM64 ELF `/bin/sh` validation (`LocalArchive.kt`).
+- Independent persistent line-based command shell (`ShellSession.kt`, `ShellScreen.kt`) running `/bin/sh -s` over pipes; commands and output stay out of diagnostic logs.
+- Switchable **Shell** and **Desktop** launch modes sharing the same PRoot rootfs.
+
+### Fixed
+
+- Enforced `applySettings` safeguards so editing instance settings preserves `runtime`, `distro`, and `vmImageId` for existing Debian VM and PRoot installations.
+- Pinned built-in download SHA-256 verification against catalog hashes in `DownloadReceipt` and `RootfsDownloader` and computed streaming digest during download.
+- Fixed Wayland first-frame listener registration/reset and cleanup in `WaylandDesktopView`.
+
+### Verification
+
+- `226/226` JVM tests passed; compiled importer and `ShellSession` smoke-tested against real Alpine 3.25.1 ARM64 under Linux PRoot and QEMU in WSL across two sessions with file persistence.
+
+## 0.7.1-dev — 2026-11-23
+
+- Streamlined instance creation and card labeling toward the single rootless Wayland container flow with Turnip/Zink GPU defaults and Ubuntu 22.04 LTS (Jammy XFCE4).
+- Added automatic on-demand `xwayland` check in `container_init.sh`.
+- Package `versionCode 25`; retained development signing certificate.
+
+## 0.7.0-dev — 2026-11-17
+
+- Integrated DroidDeck-derived native Wayland compositor (`droiddeckwayland`), AdrenoTools GPU hooks, and `ddexec` loader under `app/src/main/cpp` (ARM64 target with x86_64 stub fallback).
+- Added `WaylandDesktopView`, `CompositorHost`, `InputSpace`, `EvdevKeys`, and `SessionClipboard`; extended `DisplayBackend` and `DisplayBackendPreference` with `WAYLAND`.
+- Configured container init scripts for `wayland-0`, Mesa Turnip (`TU_DEBUG=sysmem`) over `/dev/kgsl-3d0`, and Zink OpenGL override.
+- Package `versionCode 24`; retained development signing certificate.
+
+## 0.6.1-dev — 2026-10-09
+
+- Kept startup progress and elapsed timer visible while the VM sends black or cursor-only frames, distinguishing display-server listen state from visible desktop content.
+- Changed new VM defaults to 1280×720 / 30 FPS while preserving existing saved settings and disks.
+- Verified on Android 13 CI (`versionCode 23`). See [startup audit](VM-STARTUP-AUDIT-20261009.md).
+
+## 0.6.0-dev — 2026-10-08
+
+- Introduced managed full QEMU virtual machine runtime (`vm-engine`, `vm-images`, `vm-console`) with Debian 13, XFCE, and Firefox ESR running inside one private Android service without root.
+- Preserved existing PRoot instances separately. Verified exact signed APK in Android 13 CI (`versionCode 22`). See [VM release evidence](VM-RELEASE-EVIDENCE.md).
+
 ## 0.5.2-dev — 2026-10-03
 
 - Correct the XFCE printer autostart exclusion to `print-applet.desktop`; preserve explicit overrides and dangling symlinks using atomic creation without replacement.

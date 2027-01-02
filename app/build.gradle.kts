@@ -17,8 +17,8 @@ android {
         applicationId = "com.linex.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 25
-        versionName = "0.7.1-dev"
+        versionCode = 27
+        versionName = "0.8.1-dev"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
@@ -139,6 +139,7 @@ dependencies {
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material.icons.extended)
+    implementation(libs.miuix)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
     implementation("org.apache.commons:commons-compress:1.28.0")

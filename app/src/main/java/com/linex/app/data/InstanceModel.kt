@@ -17,12 +17,27 @@ enum class DistroType(
         sha256 = "d5290068b99740da5198a355b5152e0198fff126f0865f4c4634e509508a6da8",
         estimatedSizeMb = 1919
     ),
+    // Historical JSON key for the Ubuntu minimal image. Keep it for existing installations.
     DEBIAN_BOOKWORM(
         displayName = "Ubuntu 22.04 LTS (Jammy Minimal)",
         description = "Ultra lightweight minimal Ubuntu 22.04 base. Fast download (172 MB), minimal storage footprint.",
         rootfsDownloadUrl = "https://github.com/RandomCoderOrg/udroid-download/releases/download/V3R115/jammy-raw-arm64.tar.gz",
         sha256 = "0ab96cbeebc5d8fc86a9baf7d1127f28ac7ea7a2ff862ac31fd7ac8768877b82",
         estimatedSizeMb = 172
+    ),
+    ALPINE(
+        displayName = "Alpine Linux 3.25.1",
+        description = "Small ARM64 base with BusyBox and apk. Starts in a shell.",
+        rootfsDownloadUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-minirootfs-3.25.1-aarch64.tar.gz",
+        sha256 = "ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964",
+        estimatedSizeMb = 4
+    ),
+    LOCAL_ROOTFS(
+        displayName = "Import a Linux root filesystem",
+        description = "Choose a trusted ARM64 .tar, .tar.gz, .tar.xz or .tar.bz2 with /bin/sh. ISO and disk images cannot run in PRoot.",
+        rootfsDownloadUrl = "",
+        sha256 = "",
+        estimatedSizeMb = 0
     ),
     DEBIAN_TRIXIE_VM(
         displayName = "Debian 13 · XFCE virtual machine",
@@ -95,6 +110,9 @@ enum class MemoryBudgetMode { DEFAULT, RECOMMENDED, CUSTOM }
 enum class DisplayBackendPreference { AUTO, WAYLAND, NATIVE_X11, RFB }
 
 @Serializable
+enum class SessionMode { DESKTOP, SHELL }
+
+@Serializable
 enum class InstanceRuntime { PROOT, FULL_VM }
 
 @Serializable
@@ -115,5 +133,31 @@ data class LinuxInstance(
     val memoryBudgetMode: MemoryBudgetMode? = null,
     val displayBackend: DisplayBackendPreference = DisplayBackendPreference.AUTO,
     val runtime: InstanceRuntime = InstanceRuntime.PROOT,
-    val vmImageId: String? = null
+    val vmImageId: String? = null,
+    val sessionMode: SessionMode = SessionMode.DESKTOP
 )
+
+val DistroType.initialMode: SessionMode
+    get() = when (this) {
+        DistroType.UBUNTU_JAMMY, DistroType.DEBIAN_TRIXIE_VM -> SessionMode.DESKTOP
+        else -> SessionMode.SHELL
+    }
+
+internal fun LinuxInstance.applySettings(edit: LinuxInstance): LinuxInstance {
+    require(id == edit.id && runtime == edit.runtime && distro == edit.distro && vmImageId == edit.vmImageId) {
+        "Changing an installation's runtime or image requires a new instance"
+    }
+    require(runtime != InstanceRuntime.FULL_VM || edit.sessionMode == SessionMode.DESKTOP)
+    return edit.copy(state = ContainerState.STOPPED)
+}
+
+internal fun restoreLibrary(content: String?): List<LinuxInstance> {
+    if (content == null) return emptyList()
+    val decoder = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    val instances = decoder.decodeFromString<List<LinuxInstance>>(content)
+    require(instances.map { it.id }.toSet().size == instances.size) { "Duplicate instance IDs" }
+    return instances.map {
+        require(it.id.matches(Regex("[A-Za-z0-9_-]+"))) { "Invalid instance ID" }
+        it.copy(state = ContainerState.STOPPED)
+    }
+}

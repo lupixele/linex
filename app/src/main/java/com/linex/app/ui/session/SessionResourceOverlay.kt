@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import top.yukonga.miuix.kmp.utils.SmoothRoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -79,7 +80,7 @@ internal fun SessionResourceOverlay(
                 guestAllocatedMb?.let { add("Guest limit $it MiB") }
             }
         }.joinToString("\n")
-        Text(text, modifier.background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(4.dp)).padding(8.dp),
+        Text(text, modifier.background(Color.Black.copy(alpha = 0.72f), SmoothRoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
             color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp)
     }
 }

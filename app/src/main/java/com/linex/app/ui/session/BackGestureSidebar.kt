@@ -1,28 +1,38 @@
 package com.linex.app.ui.session
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import com.linex.app.core.TouchInputMode
-import com.linex.app.core.DisplayBackend
 import com.linex.app.core.DesktopFrameRate
-import com.linex.app.data.LinuxInstance
+import com.linex.app.core.DisplayBackend
+import com.linex.app.core.TouchInputMode
 import com.linex.app.data.InstanceRuntime
+import com.linex.app.data.LinuxInstance
+import com.linex.app.ui.theme.DistroAvatar
+import com.linex.app.ui.theme.LinexPalette
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Surface
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.extra.SuperArrow
+import top.yukonga.miuix.kmp.extra.SuperSwitch
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.HorizontalDivider
+import top.yukonga.miuix.kmp.utils.SmoothRoundedCornerShape
 
 @Composable
 fun BackGestureSidebar(
@@ -47,218 +57,251 @@ fun BackGestureSidebar(
     ramBudgetMb: Int? = null,
     displayBackend: DisplayBackend? = null
 ) {
+    val semantic = LinexPalette.colors
+    val isTrackpad = currentTouchMode == TouchInputMode.TRACKPAD_EMULATION
+    val dividerColor = MiuixTheme.colorScheme.dividerLine
+
     Surface(
         modifier = Modifier
             .fillMaxHeight()
-            .width(320.dp)
-            .clip(RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp))
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)),
-        color = MaterialTheme.colorScheme.surface
+            .width(328.dp),
+        shape = SmoothRoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+        color = MiuixTheme.colorScheme.background
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(20.dp)
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Header
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(Modifier.weight(1f)) {
+                DistroAvatar(distro = instance.distro, size = 38.dp)
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = instance.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontSize = MiuixTheme.textStyles.headline1.fontSize,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MiuixTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Session Controls",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
+                        text = "Session controls",
+                        fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                     )
                 }
                 IconButton(onClick = onResume) {
-                    Icon(Icons.Default.Close, contentDescription = "Close Menu")
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close Menu",
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            // Session status card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                insideMargin = DpSize(14.dp, 12.dp),
+                cornerRadius = 18.dp
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = when (displayBackend) {
+                            DisplayBackend.WAYLAND -> "Display: Wayland"
+                            DisplayBackend.NATIVE_X11 -> "Display: Native X11"
+                            DisplayBackend.RFB -> "Display: RFB compatibility"
+                            DisplayBackend.VM_RFB -> "Display: VM desktop · GPU presentation"
+                            null -> "Display: preparing"
+                        },
+                        fontSize = MiuixTheme.textStyles.body2.fontSize,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Frame target: ${DesktopFrameRate.normalized(instance.desktopFps)} FPS",
+                        fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                    Text(
+                        text = if (displayBackend == DisplayBackend.WAYLAND) {
+                            "Guest graphics depend on installed drivers"
+                        } else {
+                            "Linux apps: software graphics"
+                        },
+                        fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                }
+            }
+
+            // Session power group
+            SmallTitle(text = "Session power", insideMargin = DpSize(8.dp, 4.dp))
+            Card(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                BasicComponent(
+                    title = "Close controls",
+                    leftAction = { Icon(Icons.Rounded.PlayArrow, null, tint = MiuixTheme.colorScheme.primary) },
+                    onClick = onResume,
+                    insideMargin = DpSize(14.dp, 12.dp)
+                )
+                HorizontalDivider(Modifier.padding(start = 52.dp, end = 14.dp), thickness = 0.5.dp, color = dividerColor)
+                BasicComponent(
+                    title = "Freeze & suspend",
+                    leftAction = { Icon(Icons.Rounded.Pause, null, tint = semantic.warning) },
+                    onClick = onSuspend,
+                    insideMargin = DpSize(14.dp, 12.dp)
+                )
+                HorizontalDivider(Modifier.padding(start = 52.dp, end = 14.dp), thickness = 0.5.dp, color = dividerColor)
+                BasicComponent(
+                    title = if (instance.runtime == InstanceRuntime.FULL_VM) "Restart virtual machine" else "Restart instance",
+                    leftAction = { Icon(Icons.Rounded.Refresh, null, tint = MiuixTheme.colorScheme.onSurface) },
+                    onClick = onRestart,
+                    insideMargin = DpSize(14.dp, 12.dp)
+                )
+                HorizontalDivider(Modifier.padding(start = 52.dp, end = 14.dp), thickness = 0.5.dp, color = dividerColor)
+                BasicComponent(
+                    title = "Stop instance",
+                    titleColor = semantic.error,
+                    leftAction = { Icon(Icons.Rounded.PowerSettingsNew, null, tint = semantic.error) },
+                    onClick = onShutdown,
+                    insideMargin = DpSize(14.dp, 12.dp)
+                )
+            }
+
+            // Display & input group
+            SmallTitle(text = "Display & input", insideMargin = DpSize(8.dp, 4.dp))
+            Card(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                SuperSwitch(
+                    title = "Fullscreen",
+                    summary = if (fullscreen) "Hide Android system bars" else "Show top toolbar",
+                    checked = fullscreen,
+                    onCheckedChange = { if (it != fullscreen) onToggleFullscreen() },
+                    insideMargin = DpSize(14.dp, 10.dp)
+                )
+                HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = dividerColor)
+                SuperSwitch(
+                    title = "Landscape orientation",
+                    summary = if (landscape) "Locked to sensor landscape" else "Follow device rotation",
+                    checked = landscape,
+                    onCheckedChange = { if (it != landscape) onToggleLandscape() },
+                    insideMargin = DpSize(14.dp, 10.dp)
+                )
+                HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = dividerColor)
+                SuperSwitch(
+                    title = "Virtual trackpad",
+                    summary = if (isTrackpad) "Mode: Virtual Trackpad" else "Mode: Direct Touch",
+                    checked = isTrackpad,
+                    enabled = displayConnected,
+                    onCheckedChange = { if (it != isTrackpad) onToggleTouchMode() },
+                    insideMargin = DpSize(14.dp, 10.dp)
+                )
+                HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = dividerColor)
+                BasicComponent(
+                    title = if (isKeyboardVisible) "Hide keyboard" else "Show keyboard",
+                    enabled = displayConnected,
+                    leftAction = {
+                        Icon(
+                            imageVector = Icons.Rounded.Keyboard,
+                            contentDescription = null,
+                            tint = if (displayConnected) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.disabledOnSurface
+                        )
+                    },
+                    onClick = onToggleKeyboard,
+                    insideMargin = DpSize(14.dp, 12.dp)
+                )
+            }
+
             Text(
-                text = when (displayBackend) {
-                    DisplayBackend.WAYLAND -> "Display: Wayland - Hardware GPU"
-
-                    DisplayBackend.NATIVE_X11 -> "Display: Native X11"
-                    DisplayBackend.RFB -> "Display: RFB compatibility"
-                    DisplayBackend.VM_RFB -> "Display: VM desktop · GPU presentation"
-                    null -> "Display: preparing"
-                },
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Text("Frame target: ${DesktopFrameRate.normalized(instance.desktopFps)} FPS",
-                style = MaterialTheme.typography.bodySmall)
-            Text(
-                text = if (displayBackend == DisplayBackend.WAYLAND) "Linux apps: Hardware GPU (Turnip / Zink)"
-                       else "Linux apps: software graphics",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Section 1: Session Controls
-            Text(
-                text = "SESSION POWER",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.secondary,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Button(
-                onClick = onResume,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Close controls", color = MaterialTheme.colorScheme.onPrimaryContainer)
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            OutlinedButton(
-                onClick = onSuspend,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Icon(Icons.Default.Pause, contentDescription = null, tint = Color(0xFFFF9F0A))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Freeze & Suspend")
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            OutlinedButton(
-                onClick = onRestart,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Icon(Icons.Default.Refresh, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(if (instance.runtime == InstanceRuntime.FULL_VM) "Restart virtual machine" else "Restart instance")
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Button(
-                onClick = onShutdown,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Icon(Icons.Default.PowerSettingsNew, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Stop instance")
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Section 2: Input & Peripherals
-            OutlinedButton(onClick = onToggleFullscreen, modifier = Modifier.fillMaxWidth()) {
-                Text(if (fullscreen) "Exit fullscreen" else "Enter fullscreen")
-            }
-            OutlinedButton(onClick = onToggleLandscape, modifier = Modifier.fillMaxWidth()) {
-                Text(if (landscape) "Use device rotation" else "Use landscape")
-            }
-            Text("Back opens these controls. Native resolution fills a landscape screen; custom resolutions keep their aspect ratio.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "INPUT & DISPLAY",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.secondary,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            OutlinedButton(
-                onClick = onToggleKeyboard,
-                enabled = displayConnected,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Icon(Icons.Default.Keyboard, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(if (isKeyboardVisible) "Hide Keyboard" else "Show Keyboard")
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            OutlinedButton(
-                onClick = onToggleTouchMode,
-                enabled = displayConnected,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                val icon = if (currentTouchMode == TouchInputMode.TRACKPAD_EMULATION) Icons.Default.Mouse else Icons.Default.TouchApp
-                val label = if (currentTouchMode == TouchInputMode.TRACKPAD_EMULATION) "Mode: Virtual Trackpad" else "Mode: Direct Touch"
-                Icon(icon, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(label)
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Text(
-                if (currentTouchMode == TouchInputMode.TRACKPAD_EMULATION)
+                text = if (isTrackpad) {
                     "Slide to move the cursor. Tap for left click; tap with two fingers for right click. Scroll with two fingers. Hold, then move to drag."
-                else "Touch the desktop to click or drag. Switch to touchpad for a movable cursor, scrolling and right click.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    "Touch the desktop to click or drag. Switch to touchpad for a movable cursor, scrolling and right click."
+                },
+                fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 8.dp)
             )
-            Text("USB and Bluetooth keyboards and mice work in either mode. Android keeps its navigation and system shortcuts.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = "Back opens these controls. Native resolution fills a landscape screen; custom resolutions keep their aspect ratio. USB and Bluetooth keyboards and mice work in either mode.",
+                fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
 
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider()
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Resource monitor", style = MaterialTheme.typography.titleSmall)
-                    Text("Text over the desktop", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(checked = resourceMonitor, onCheckedChange = { onToggleResourceMonitor() },
-                    modifier = Modifier.semantics { contentDescription = "Resource monitor overlay" })
+            // Diagnostics & navigation group
+            SmallTitle(text = "Diagnostics", insideMargin = DpSize(8.dp, 4.dp))
+            Card(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                SuperSwitch(
+                    modifier = Modifier.semantics { contentDescription = "Resource monitor overlay" },
+                    title = "Resource monitor",
+                    summary = "Text over the desktop",
+                    checked = resourceMonitor,
+                    onCheckedChange = { if (it != resourceMonitor) onToggleResourceMonitor() },
+                    insideMargin = DpSize(14.dp, 10.dp)
+                )
+                HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = dividerColor)
+                SuperArrow(
+                    title = "View instance logs",
+                    leftAction = { Icon(Icons.Rounded.Article, null, tint = MiuixTheme.colorScheme.onSurface) },
+                    onClick = onViewLogs,
+                    insideMargin = DpSize(14.dp, 12.dp)
+                )
+                HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 0.5.dp, color = dividerColor)
+                SuperArrow(
+                    title = "Back to instances",
+                    leftAction = { Icon(Icons.Rounded.GridView, null, tint = MiuixTheme.colorScheme.onSurface) },
+                    onClick = onDetach,
+                    insideMargin = DpSize(14.dp, 12.dp)
+                )
             }
-            Text(if (instance.runtime == InstanceRuntime.FULL_VM)
-                "FPS counts new desktop frames; an idle screen can show 0. VM RAM is the engine's resident memory, including guest memory. VM CPU uses 100% per core. The guest limit is its configured allocation. Unsupported metrics, including GPU, are omitted."
-                else "FPS counts new desktop frames; an idle screen can show 0. RAM and CPU cover visible Linux processes only. Shared RAM pages may be counted twice; CPU uses 100% per core. Unsupported metrics, including GPU, are omitted.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            Text(
+                text = if (instance.runtime == InstanceRuntime.FULL_VM) {
+                    "FPS counts new desktop frames; an idle screen can show 0. VM RAM is the engine's resident memory, including guest memory. VM CPU uses 100% per core. The guest limit is its configured allocation. Unsupported metrics, including GPU, are omitted."
+                } else {
+                    "FPS counts new desktop frames; an idle screen can show 0. RAM and CPU cover visible Linux processes only. Shared RAM pages may be counted twice; CPU uses 100% per core. Unsupported metrics, including GPU, are omitted."
+                },
+                fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
 
             if (!displayConnected) {
-                Text("Input controls require a connected desktop display.", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "Input controls require a connected desktop display.",
+                    fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                )
             }
-            TextButton(onClick = onViewLogs, modifier = Modifier.fillMaxWidth()) { Text("View instance logs") }
-            TextButton(onClick = onDetach, modifier = Modifier.fillMaxWidth()) { Text("Back to instances") }
-            Spacer(modifier = Modifier.height(16.dp))
 
-            // Footer Diagnostics
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth()
+            // Footer summary card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                insideMargin = DpSize(14.dp, 12.dp),
+                cornerRadius = 16.dp,
+                color = MiuixTheme.colorScheme.secondaryContainer
             ) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Display: ${instance.resolutionMode.displayName}", style = MaterialTheme.typography.labelSmall)
-                    Text("State: ${instance.state.name}", style = MaterialTheme.typography.labelSmall)
-                    ramBudgetMb?.let { Text(if (instance.runtime == InstanceRuntime.FULL_VM) "Guest RAM allocation: $it MiB" else "RAM budget: $it MiB · advisory",
-                        style = MaterialTheme.typography.labelSmall) }
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Display: ${instance.resolutionMode.displayName}", fontSize = MiuixTheme.textStyles.footnote1.fontSize, color = MiuixTheme.colorScheme.onSurface)
+                    Text("State: ${instance.state.name}", fontSize = MiuixTheme.textStyles.footnote1.fontSize, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    ramBudgetMb?.let {
+                        Text(
+                            text = if (instance.runtime == InstanceRuntime.FULL_VM) "Guest RAM allocation: $it MiB" else "RAM budget: $it MiB · advisory",
+                            fontSize = MiuixTheme.textStyles.footnote1.fontSize,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        )
+                    }
                 }
             }
         }

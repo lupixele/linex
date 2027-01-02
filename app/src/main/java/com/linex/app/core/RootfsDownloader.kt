@@ -8,15 +8,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import com.linex.app.data.DistroType
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -35,8 +34,8 @@ class RootfsDownloader(private val storageEngine: StorageEngine, private val cli
         }
     }
 
-    suspend fun download(url: String, destFile: File, onProgress: (Float) -> Unit,
-                         instanceId: String? = null): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun download(url: String, destFile: File, onProgress: (Float) -> Unit,
+                         instanceId: String, pin: String): Boolean = withContext(Dispatchers.IO) {
         val context = currentCoroutineContext()
         fun digest(file: File): String {
             val sha = MessageDigest.getInstance("SHA-256")
@@ -51,7 +50,7 @@ class RootfsDownloader(private val storageEngine: StorageEngine, private val cli
             }
             return sha.digest().joinToString("") { "%02x".format(it) }
         }
-        if (DownloadReceipt.matches(destFile, url, ::digest)) {
+        if (DownloadReceipt.matches(destFile, url, ::digest, pin)) {
             AppLogger.log(TAG, "Reusing verified download (${destFile.length()} bytes)", instanceId)
             onProgress(1f)
             return@withContext true
@@ -59,6 +58,7 @@ class RootfsDownloader(private val storageEngine: StorageEngine, private val cli
         val parent = destFile.parentFile ?: throw IOException("Download directory missing")
         if (!parent.isDirectory && !parent.mkdirs()) throw IOException("Cannot create download directory")
         val partial = File(destFile.path + ".download")
+        val receivedDigest = MessageDigest.getInstance("SHA-256")
         val call = client.newCall(Request.Builder().url(url).header("User-Agent", "Linex/$appVersion").build())
         AppLogger.log(TAG, "Downloading $url", instanceId)
         try {
@@ -82,6 +82,7 @@ class RootfsDownloader(private val storageEngine: StorageEngine, private val cli
                                     val count = input.read(buffer)
                                     if (count < 0) break
                                     output.write(buffer, 0, count)
+                                    receivedDigest.update(buffer, 0, count)
                                     received += count
                                     onProgress(if (length > 0) (received.toFloat() / length).coerceIn(0f, 1f) else -1f)
                                 }
@@ -92,7 +93,8 @@ class RootfsDownloader(private val storageEngine: StorageEngine, private val cli
                 } finally { cancelWatcher.cancel() }
             }
             context.ensureActive()
-            val hash = digest(partial)
+            val hash = receivedDigest.digest().joinToString("") { "%02x".format(it) }
+            if (hash != pin) throw IOException("Image checksum mismatch. Installation stopped.")
             java.nio.file.Files.move(partial.toPath(), destFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             DownloadReceipt.write(destFile, url, hash)
             AppLogger.log(TAG, "Download complete (${destFile.length()} bytes); unpacking next", instanceId)
@@ -107,16 +109,11 @@ class RootfsDownloader(private val storageEngine: StorageEngine, private val cli
         }
     }
 
-    /** Download occupies 0..0.89; unpack/configuration 0.90..0.99; only a ready rootfs emits 1. */
-    fun download(instanceId: String, url: String): Flow<Float> = downloadWithProgress(instanceId, url).map {
-        when (it.stage) {
-            "Ready" -> 1f
-            "Downloading" -> if (it.fraction < 0) -1f else it.fraction * 0.89f
-            else -> if (it.fraction < 0) -1f else 0.90f + it.fraction * 0.09f
-        }
-    }
-
-    fun downloadWithProgress(instanceId: String, url: String): Flow<SetupProgress> = channelFlow {
+    /** Source identity comes from the instance. A document is required only for a local installation. */
+    fun install(instanceId: String, distro: DistroType,
+                openArchive: (() -> java.io.InputStream)? = null): Flow<SetupProgress> = channelFlow {
+      require(distro != DistroType.DEBIAN_TRIXIE_VM) { "Use the VM installer for disk images" }
+      require((distro == DistroType.LOCAL_ROOTFS) == (openArchive != null)) { "Choose the root filesystem archive again." }
       installationLocks.getOrPut(storageEngine.getInstanceDirectory(instanceId).absolutePath) { Mutex() }.withLock {
         if (!android.os.Build.SUPPORTED_ABIS.contains("arm64-v8a")) {
             throw IOException("These Linux images require an ARM64 Android device. No download was started.")
@@ -126,11 +123,40 @@ class RootfsDownloader(private val storageEngine: StorageEngine, private val cli
             send(SetupProgress(1f, "Root filesystem ready", "Ready"))
             return@withLock
         }
-        val archive = File(storageEngine.getInstanceDirectory(instanceId), "rootfs.tar.gz")
+        val dir = storageEngine.getInstanceDirectory(instanceId)
+        if (openArchive != null) {
+            val local = File(dir, "import.tar")
+            try {
+                val ctx = currentCoroutineContext()
+                send(SetupProgress(-1f, "Reading selected file", "Importing"))
+                coroutineScope {
+                    openArchive().use { input ->
+                        val closer = launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                            try { awaitCancellation() } finally { runCatching { input.close() } }
+                        }
+                        try {
+                            LocalArchive.copy(input, local, { ctx.ensureActive() }) { mb ->
+                                trySend(SetupProgress(-1f, "Copied $mb MiB", "Importing"))
+                            }
+                        } finally { closer.cancel() }
+                    }
+                }
+                storageEngine.extractRootfs(local, storageEngine.getRootfsDirectory(instanceId), imported = true) { f, msg ->
+                    trySend(SetupProgress(f, msg, "Extracting"))
+                }
+            } finally {
+                local.delete()
+            }
+            if (!storageEngine.isInstanceInitialized(instanceId)) throw IOException("Imported root filesystem is incomplete")
+            send(SetupProgress(1f, "Root filesystem ready", "Ready"))
+            return@withLock
+        }
+        val archive = File(dir, "rootfs.tar.gz")
         send(SetupProgress(-1f, "Checking the saved archive before reuse", "Checking download"))
         var checkpoint = -1
         var lastUiPercent = Int.MIN_VALUE
-        download(url, archive, { progress ->
+        require(distro.sha256.length == 64) { "Missing image checksum" }
+        download(distro.rootfsDownloadUrl, archive, { progress ->
             val percent = (progress * 100).toInt()
             if (percent >= 0 && percent / 10 != checkpoint) {
                 checkpoint = percent / 10
@@ -140,7 +166,7 @@ class RootfsDownloader(private val storageEngine: StorageEngine, private val cli
                 trySend(SetupProgress(progress, "Downloading Linux archive", "Downloading"))
                 lastUiPercent = percent
             }
-        }, instanceId)
+        }, instanceId, distro.sha256)
         send(SetupProgress(-1f, "Preparing extraction", "Extracting"))
         storageEngine.extractRootfs(archive, storageEngine.getRootfsDirectory(instanceId)) { progress, message ->
             trySend(SetupProgress(progress, message, "Extracting"))
@@ -151,9 +177,4 @@ class RootfsDownloader(private val storageEngine: StorageEngine, private val cli
         send(SetupProgress(1f, "Root filesystem ready", "Ready"))
       }
     }.flowOn(Dispatchers.IO)
-
-    suspend fun downloadAndExtract(instanceId: String, url: String, onProgress: (Float) -> Unit = {}): Boolean {
-        download(instanceId, url).collect(onProgress)
-        return true
-    }
 }

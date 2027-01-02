@@ -100,17 +100,24 @@ class LinuxContainerService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = binder
 
-    fun startSetup(instance: LinuxInstance) {
+    fun startSetup(instance: LinuxInstance, document: android.net.Uri? = null) {
         startOperation(instance, "setup", "Preparing setup") {
-            if (instance.runtime == InstanceRuntime.FULL_VM) {
-                val image = requireNotNull(VmImageCatalogue.current(this@LinuxContainerService)) { "This build has no validated VM image catalogue" }
-                require(image.imageId == instance.vmImageId) { "Requested VM image is not available in this release" }
-                vmImages.install(instance.id, image, vmProgressReporter())
-                readyVms.update { it + instance.id }
-            } else containerManager.rootfsDownloader.downloadWithProgress(instance.id, instance.distro.rootfsDownloadUrl)
-                .collect { progress ->
-                    updateProgress(progress.fraction, progress.message, progress.stage)
+            sessions.withStoppedInstance(instance.id) {
+                if (instance.runtime == InstanceRuntime.FULL_VM) {
+                    val image = requireNotNull(VmImageCatalogue.current(this@LinuxContainerService)) { "This build has no validated VM image catalogue" }
+                    require(image.imageId == instance.vmImageId) { "Requested VM image is not available in this release" }
+                    vmImages.install(instance.id, image, vmProgressReporter())
+                    readyVms.update { it + instance.id }
+                } else {
+                    val open = document?.let { uri ->
+                        require(uri.scheme == "content") { "Choose a file from the Android document picker." }
+                        fun(): java.io.InputStream = contentResolver.openInputStream(uri) ?: error("Cannot read the selected file.")
+                    }
+                    containerManager.rootfsDownloader.install(instance.id, instance.distro, open).collect { progress ->
+                        updateProgress(progress.fraction, progress.message, progress.stage)
+                    }
                 }
+            }
         }
     }
 
@@ -193,7 +200,7 @@ class LinuxContainerService : Service() {
                 finish(SetupStatus.COMPLETE, when (kind) {
                     "clone" -> "Instance copied"
                     "delete" -> "Instance deleted"
-                    else -> "Installation complete. Open Linex to start your desktop."
+                    else -> "Installation complete. Open Linex to launch the instance."
                 })
             } catch (e: CancellationException) {
                 if (!destroying) finish(SetupStatus.CANCELLED, "Cancelled. Open Linex to retry; completed downloads are retained.")
@@ -287,7 +294,7 @@ class LinuxContainerService : Service() {
             .setContentText(task?.message ?: "Ready to manage your Linux sessions")
             .setStyle(NotificationCompat.BigTextStyle().bigText(task?.message ?: "Ready to manage your Linux sessions"))
             .setContentIntent(open).setOnlyAlertOnce(true).setOngoing(running || task == null)
-        if (running && task != null) {
+        if (running) {
             builder.setWhen(task.startedAtMillis).setUsesChronometer(true)
                 .setProgress(100, task.progressPercent ?: 0, task.progressPercent == null)
             if (task.kind != "delete") {

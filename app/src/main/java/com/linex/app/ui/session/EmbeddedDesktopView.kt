@@ -295,7 +295,7 @@ class EmbeddedDesktopView(context: Context) : FrameLayout(context) {
             this.inputEnabled = this@EmbeddedDesktopView.inputEnabled
             onFirstFrame = {
                 onStartupWaiting(false)
-                onConnection(true, "Wayland GPU desktop connected")
+                onConnection(true, "Wayland desktop connected")
             }
             waylandView = this
             addView(this, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
